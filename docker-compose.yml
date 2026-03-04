@@ -1,0 +1,119 @@
+version: '3.8'
+
+services:
+  # Main API service
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ab_test_api
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+      - ./api/models:/app/api/models
+    environment:
+      - DATABASE_PATH=/app/data/ab_test_logs.db
+      - PYTHONUNBUFFERED=1
+    depends_on:
+      db_init:
+        condition: service_completed_successfully
+    networks:
+      - ab_test_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # Database initialization service
+  db_init:
+    image: python:3.11-slim
+    container_name: ab_test_db_init
+    volumes:
+      - ./data:/app/data
+    environment:
+      - PYTHONUNBUFFERED=1
+    command: >
+      python -c "
+      import sqlite3
+      import os
+      
+      db_path = '/app/data/ab_test_logs.db'
+      os.makedirs(os.path.dirname(db_path), exist_ok=True)
+      
+      conn = sqlite3.connect(db_path)
+      cursor = conn.cursor()
+      
+      cursor.execute('''
+        CREATE TABLE IF NOT EXISTS predictions (
+          request_id TEXT PRIMARY KEY,
+          timestamp TEXT NOT NULL,
+          model_variant TEXT NOT NULL,
+          input_features TEXT NOT NULL,
+          prediction REAL NOT NULL,
+          prediction_probability REAL,
+          latency_ms REAL NOT NULL,
+          user_id TEXT
+        )
+      ''')
+      
+      conn.commit()
+      conn.close()
+      
+      print('Database initialized successfully at ' + db_path)
+      "
+    networks:
+      - ab_test_network
+
+  # Optional: Analysis service for running analysis
+  analysis:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ab_test_analysis
+    volumes:
+      - ./data:/app/data
+      - ./analysis:/app/analysis
+    environment:
+      - DATABASE_PATH=/app/data/ab_test_logs.db
+      - PYTHONUNBUFFERED=1
+    depends_on:
+      - api
+    networks:
+      - ab_test_network
+    profiles:
+      - analysis
+    command: python analysis/run_analysis.py
+
+  # Optional: Dashboard service
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ab_test_dashboard
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./data:/app/data
+      - ./analysis:/app/analysis
+    environment:
+      - DATABASE_PATH=/app/data/ab_test_logs.db
+      - PYTHONUNBUFFERED=1
+    depends_on:
+      - api
+    networks:
+      - ab_test_network
+    profiles:
+      - dashboard
+    command: streamlit run analysis/dashboard.py --server.port=8501 --server.address=0.0.0.0
+
+networks:
+  ab_test_network:
+    driver: bridge
+
+volumes:
+  data:
+    driver: local

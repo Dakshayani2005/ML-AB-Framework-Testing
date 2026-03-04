@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+# A/B Testing Framework - Submission Script
+# Automates setup, deployment, and testing of the ML A/B testing system
+
+version: "1.0"
+project: "A/B Testing Framework for ML Models"
+description: "Production-ready A/B testing system for comparing ML model variants"
+
+setup:
+  - echo "=========================================="
+  - echo "A/B TESTING FRAMEWORK - SETUP"
+  - echo "=========================================="
+  - echo ""
+  - echo "Step 1: Installing Python dependencies..."
+  - pip install --upgrade pip setuptools wheel
+  - pip install -r requirements.txt
+  - echo "✓ Dependencies installed"
+  - echo ""
+  - echo "Step 2: Training ML models..."
+  - python train_models.py
+  - echo "✓ Models trained and serialized"
+  - echo ""
+  - echo "Step 3: Building Docker images..."
+  - docker-compose build
+  - echo "✓ Docker images built successfully"
+  - echo ""
+
+deploy:
+  - echo "=========================================="
+  - echo "A/B TESTING FRAMEWORK - DEPLOYMENT"
+  - echo "=========================================="
+  - echo ""
+  - echo "Starting services..."
+  - docker-compose up -d
+  - echo "✓ Services started"
+  - echo ""
+  - echo "Waiting for API to be ready..."
+  - |
+    for i in {1..30}; do
+      if docker-compose exec -T api python -c "import requests; requests.get('http://localhost:8000/health')" 2>/dev/null; then
+        echo "✓ API is healthy"
+        break
+      fi
+      echo "  Waiting... ($i/30)"
+      sleep 2
+    done
+  - echo ""
+  - echo "API is running at http://localhost:8000"
+  - echo "View logs with: docker-compose logs -f api"
+  - echo ""
+
+test:
+  - echo "=========================================="
+  - echo "A/B TESTING FRAMEWORK - TESTING"
+  - echo "=========================================="
+  - echo ""
+  - echo "Step 1: Running unit tests..."
+  - docker-compose exec -T api pytest tests/test_api.py tests/test_api_fixed.py -v --tb=short
+  - echo "✓ Unit tests completed"
+  - echo ""
+  - echo "Step 2: Checking API health..."
+  - docker-compose exec -T api python -c "
+    import requests
+    response = requests.get('http://localhost:8000/health')
+    assert response.status_code == 200
+    print('✓ API health check passed')
+    "
+  - echo ""
+  - echo "Step 3: Testing prediction endpoint..."
+  - docker-compose exec -T api python -c "
+    import requests
+    response = requests.post(
+      'http://localhost:8000/predict',
+      json={'features': [1.0, 2.0, 3.0]}
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert 'request_id' in data
+    assert 'model_variant' in data
+    assert 'prediction' in data
+    print('✓ Prediction endpoint test passed')
+    "
+  - echo ""
+
+generate_data:
+  - echo "=========================================="
+  - echo "A/B TESTING FRAMEWORK - DATA GENERATION"
+  - echo "=========================================="
+  - echo ""
+  - echo "Generating 500 test predictions..."
+  - docker-compose exec -T api python -c "
+    import requests
+    import random
+    
+    api_url = 'http://localhost:8000'
+    num_requests = 500
+    
+    for i in range(num_requests):
+      features = [random.uniform(0, 1) for _ in range(30)]
+      user_id = f'user_{i % 50}'
+      response = requests.post(
+        f'{api_url}/predict',
+        json={'features': features, 'user_id': user_id}
+      )
+      if (i + 1) % 100 == 0:
+        print(f'Generated {i+1}/{num_requests} predictions')
+    
+    print(f'✓ Generated {num_requests} test predictions')
+    "
+  - echo ""
+
+analyze:
+  - echo "=========================================="
+  - echo "A/B TESTING FRAMEWORK - ANALYSIS"
+  - echo "=========================================="
+  - echo ""
+  - echo "Running analysis pipeline..."
+  - docker-compose exec -T api python analysis/run_analysis.py
+  - echo ""
+  - echo "Starting Streamlit dashboard..."
+  - docker-compose exec -T -d api streamlit run analysis/dashboard.py --server.port=8501 --server.address=0.0.0.0
+  - echo "✓ Dashboard will be available at http://localhost:8501"
+  - echo ""
+
+validate:
+  - echo "=========================================="
+  - echo "A/B TESTING FRAMEWORK - VALIDATION"
+  - echo "=========================================="
+  - echo ""
+  - echo "Step 1: Checking database..."
+  - docker-compose exec -T api python -c "
+    import sqlite3
+    import os
+    
+    db_path = '/app/data/ab_test_logs.db'
+    if not os.path.exists(db_path):
+      print('✗ Database not found')
+      exit(1)
+    
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
+    cursor.execute('SELECT COUNT(*) FROM predictions')
+    count = cursor.fetchone()[0]
+    conn.close()
+    
+    if count == 0:
+      print('⚠ Database is empty - generate data with: bash submission.yml generate_data')
+    else:
+      print(f'✓ Database contains {count} predictions')
+    "
+  - echo ""
+  - echo "Step 2: Checking analysis results..."
+  - |
+    if [ -f "analysis/results.json" ]; then
+      echo "✓ Analysis results found"
+    else
+      echo "⚠ Analysis results not found - run: bash submission.yml analyze"
+    fi
+  - echo ""
+
+clean:
+  - echo "=========================================="
+  - echo "A/B TESTING FRAMEWORK - CLEANUP"
+  - echo "=========================================="
+  - echo ""
+  - echo "Stopping and removing containers..."
+  - docker-compose down
+  - echo "✓ Containers stopped"
+  - echo ""
+  - echo "Note: Data in ./data directory is preserved"
+  - echo ""
+
+clean_all:
+  - echo "=========================================="
+  - echo "A/B TESTING FRAMEWORK - FULL CLEANUP"
+  - echo "=========================================="
+  - echo ""
+  - echo "Stopping containers and removing data..."
+  - docker-compose down -v
+  - rm -rf data/
+  - rm -f analysis/results.json
+  - echo "✓ All data cleaned up"
+  - echo ""
+
+logs:
+  - docker-compose logs -f api
+
+logs_dashboard:
+  - docker-compose logs -f dashboard
+
+# Full workflow
+full:
+  - bash submission.yml setup
+  - bash submission.yml deploy
+  - bash submission.yml test
+  - bash submission.yml generate_data
+  - bash submission.yml analyze
+  - bash submission.yml validate
